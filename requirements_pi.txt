@@ -1,0 +1,7 @@
+# Lightweight dependencies for Raspberry Pi (no full TensorFlow needed!)
+# On Raspberry Pi OS (Bookworm / Bullseye, 64-bit or 32-bit):
+# ai-edge-litert is Google's successor to tflite-runtime; setup_pi.sh falls back to tflite-runtime if needed.
+ai-edge-litert
+numpy
+pillow
+flask
