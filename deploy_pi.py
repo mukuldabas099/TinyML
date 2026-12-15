@@ -10,6 +10,8 @@ Supports:
 """
 
 import argparse
+import base64
+import io
 import json
 import time
 from pathlib import Path
@@ -124,37 +126,137 @@ def run_web(clf: SoilTFLiteClassifier, host: str, port: int, min_conf: float):
     from flask import Flask, request, render_template_string
 
     app = Flask(__name__)
+    # Fully self-contained page (no CDN, fonts or images) so it works offline on the Pi.
     HTML = """<!doctype html>
-<html><head><meta name="viewport" content="width=device-width,initial-scale=1">
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Pi Soil Classifier (TFLite)</title>
-<style>body{font-family:system-ui,sans-serif;max-width:520px;margin:2rem auto;padding:0 1rem;color:#1f2937}
-.card{border:1px solid #d1d5db;border-radius:10px;padding:1rem;margin-top:1rem;background:#f9fafb}
-.warn{background:#fef3c7;border-color:#f59e0b}.ok{background:#ecfdf5;border-color:#10b981}
-button{background:#15803d;color:#fff;border:0;padding:.6rem 1.2rem;border-radius:8px;cursor:pointer}</style></head>
-<body><h2>Raspberry Pi Soil Classifier (TinyML .tflite)</h2>
-<form method="post" enctype="multipart/form-data">
-  <input type="file" name="photo" accept="image/*" capture="environment" required>
-  <button type="submit">Classify</button>
+<style>
+:root{--bg:#f4f1ea;--surface:#fff;--text:#1f2937;--muted:#6b7280;--line:#e5e1d8;--brand:#2f7d4f;--brand-d:#256640;
+--ok:#15803d;--ok-bg:#ecfdf3;--warn:#b45309;--warn-bg:#fffbeb;--err:#b91c1c;--err-bg:#fef2f2;--track:#eceae3;--shadow:0 1px 2px rgba(0,0,0,.05),0 8px 24px rgba(0,0,0,.06)}
+@media(prefers-color-scheme:dark){:root{--bg:#14120f;--surface:#1e1b17;--text:#ece8e1;--muted:#a39d92;--line:#332f28;--brand:#4fae76;--brand-d:#3f9763;
+--ok:#4ade80;--ok-bg:#12261a;--warn:#fbbf24;--warn-bg:#2a2210;--err:#f87171;--err-bg:#2c1414;--track:#2a2620;--shadow:0 1px 2px rgba(0,0,0,.4),0 8px 24px rgba(0,0,0,.35)}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+.wrap{max-width:560px;margin:0 auto;padding:1.5rem 1rem 3rem}
+header{display:flex;align-items:center;gap:.75rem;margin-bottom:1.25rem}
+.logo{width:44px;height:44px;border-radius:12px;background:var(--brand);display:grid;place-items:center;font-size:1.4rem}
+h1{font-size:1.2rem;margin:0;line-height:1.2}
+.sub{color:var(--muted);font-size:.85rem;margin:0}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:16px;padding:1.1rem;box-shadow:var(--shadow);margin-bottom:1rem}
+.drop{display:block;border:2px dashed var(--line);border-radius:14px;padding:1.5rem 1rem;text-align:center;cursor:pointer;transition:.15s;position:relative;overflow:hidden}
+.drop:hover,.drop.over{border-color:var(--brand);background:var(--ok-bg)}
+.drop input{position:absolute;inset:0;opacity:0;cursor:pointer;width:100%;height:100%}
+.drop .ico{font-size:2rem}
+.drop b{display:block;margin-top:.25rem}
+.drop small{color:var(--muted)}
+#pv{display:none;width:100%;max-height:260px;object-fit:cover;border-radius:10px;margin-bottom:.5rem}
+.btn{width:100%;margin-top:.9rem;background:var(--brand);color:#fff;border:0;border-radius:12px;padding:.8rem 1rem;font-size:1rem;font-weight:600;cursor:pointer;display:flex;align-items:center;justify-content:center;gap:.5rem}
+.btn:hover{background:var(--brand-d)}
+.btn:disabled{opacity:.55;cursor:not-allowed}
+.spin{display:none;width:16px;height:16px;border:2px solid rgba(255,255,255,.4);border-top-color:#fff;border-radius:50%;animation:s .7s linear infinite}
+.loading .spin{display:inline-block}
+@keyframes s{to{transform:rotate(360deg)}}
+.banner{border-radius:12px;padding:.7rem .9rem;font-size:.92rem;margin-bottom:1rem;border:1px solid}
+.banner.err{background:var(--err-bg);color:var(--err);border-color:var(--err)}
+.banner.warn{background:var(--warn-bg);color:var(--warn);border-color:var(--warn)}
+.result{display:flex;gap:1rem;align-items:center}
+.thumb{width:92px;height:92px;border-radius:12px;object-fit:cover;flex:none;border:1px solid var(--line)}
+.ring{--c:var(--ok);width:92px;height:92px;border-radius:50%;flex:none;display:grid;place-items:center;
+background:conic-gradient(var(--c) calc(var(--p)*1%),var(--track) 0)}
+.ring.low{--c:var(--warn)}
+.ring span{width:72px;height:72px;border-radius:50%;background:var(--surface);display:grid;place-items:center;font-weight:700;font-size:1.05rem}
+.label{color:var(--muted);font-size:.75rem;text-transform:uppercase;letter-spacing:.06em}
+.pred{font-size:1.9rem;font-weight:800;text-transform:capitalize;line-height:1.1;margin:.1rem 0 .3rem}
+.chip{display:inline-block;font-size:.75rem;font-weight:600;padding:.15rem .55rem;border-radius:999px;background:var(--ok-bg);color:var(--ok)}
+.chip.low{background:var(--warn-bg);color:var(--warn)}
+.advice{margin:1rem 0 0;padding:.8rem .9rem;border-radius:12px;background:var(--bg);border-left:4px solid var(--brand)}
+h3{font-size:.8rem;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);margin:0 0 .7rem}
+.row{display:grid;grid-template-columns:3.6rem 1fr 3.4rem;gap:.6rem;align-items:center;margin:.45rem 0;font-size:.9rem}
+.row .n{text-transform:capitalize}
+.bar{height:10px;background:var(--track);border-radius:99px;overflow:hidden}
+.bar i{display:block;height:100%;border-radius:99px;width:0;animation:g .7s ease-out forwards}
+@keyframes g{to{width:var(--w)}}
+.row .v{text-align:right;color:var(--muted);font-variant-numeric:tabular-nums}
+.meta{display:flex;justify-content:space-between;flex-wrap:wrap;gap:.4rem;color:var(--muted);font-size:.82rem;margin-top:.9rem;padding-top:.8rem;border-top:1px solid var(--line)}
+footer{text-align:center;color:var(--muted);font-size:.78rem;margin-top:1.5rem}
+</style></head>
+<body><div class="wrap">
+<header><div class="logo">&#127793;</div>
+<div><h1>Soil Texture Classifier</h1><p class="sub">TinyML &middot; TFLite on Raspberry Pi</p></div></header>
+
+<form class="card" id="f" method="post" enctype="multipart/form-data">
+  <label class="drop" id="drop">
+    <img id="pv" alt="Selected photo preview">
+    <div id="hint"><div class="ico">&#128247;</div><b>Tap to take or choose a photo</b><small>or drag &amp; drop a soil image here</small></div>
+    <input type="file" id="photo" name="photo" accept="image/*" capture="environment" required>
+  </label>
+  <button class="btn" id="go" type="submit"><span class="spin"></span><span id="lbl">Classify soil</span></button>
 </form>
+
+{% if error %}<div class="banner err">{{ error }}</div>{% endif %}
+
 {% if res %}
-<div class="card {{ 'warn' if res.low_confidence else 'ok' }}">
-  <h3>Prediction: {{ res.prediction }} ({{ '%.1f'|format(res.confidence*100) }}%)</h3>
-  <p>Second: {{ res.second_best }} ({{ '%.1f'|format(res.second_confidence*100) }}%) | Latency: {{ res.latency_ms }} ms</p>
+{% set colors = {'sand':'#d4a24c','silt':'#a8896c','clay':'#b4532a','loam':'#6b4a2b'} %}
+<section class="card">
   {% if res.low_confidence %}
-    <p><strong>Low confidence:</strong> mixing up {{ res.prediction }} and {{ res.second_best }}. Retake closer in even light.</p>
-  {% else %}
-    <p>{{ res.advice }}</p>
+  <div class="banner warn"><strong>Low confidence:</strong> the model is mixing up {{ res.prediction }} and {{ res.second_best }}. Retake the photo closer, in even light.</div>
   {% endif %}
+  <div class="result">
+    {% if thumb %}<img class="thumb" src="{{ thumb }}" alt="Analysed photo">{% endif %}
+    <div style="flex:1;min-width:0">
+      <div class="label">Prediction</div>
+      <div class="pred">{{ res.prediction }}</div>
+      <span class="chip {{ 'low' if res.low_confidence }}">{{ 'Low confidence' if res.low_confidence else 'Confident' }}</span>
+    </div>
+    <div class="ring {{ 'low' if res.low_confidence }}" style="--p:{{ (res.confidence*100)|round(1) }}"><span>{{ '%.0f'|format(res.confidence*100) }}%</span></div>
+  </div>
+  {% if not res.low_confidence and res.advice %}<p class="advice">{{ res.advice }}</p>{% endif %}
+</section>
+
+<section class="card">
+  <h3>Class probabilities</h3>
+  {% for name, p in res.probabilities|dictsort(by='value', reverse=true) %}
+  <div class="row"><span class="n">{{ name }}</span>
+    <div class="bar"><i style="--w:{{ (p*100)|round(1) }}%;background:{{ colors.get(name, '#2f7d4f') }}"></i></div>
+    <span class="v">{{ '%.1f'|format(p*100) }}%</span></div>
+  {% endfor %}
+  <div class="meta"><span>Runner-up: {{ res.second_best }} ({{ '%.1f'|format(res.second_confidence*100) }}%)</span>
+  <span>Inference: {{ res.latency_ms }} ms</span></div>
+</section>
+{% endif %}
+
+<footer>Runs fully on-device &middot; min confidence {{ '%.0f'|format(min_conf*100) }}%</footer>
 </div>
-{% endif %}</body></html>"""
+<script>
+const photo=document.getElementById('photo'),pv=document.getElementById('pv'),hint=document.getElementById('hint'),
+drop=document.getElementById('drop'),f=document.getElementById('f'),go=document.getElementById('go');
+function show(file){if(!file)return;pv.src=URL.createObjectURL(file);pv.style.display='block';
+hint.innerHTML='<small>'+file.name+' &middot; tap to change</small>';}
+photo.addEventListener('change',()=>show(photo.files[0]));
+['dragenter','dragover'].forEach(e=>drop.addEventListener(e,ev=>{ev.preventDefault();drop.classList.add('over')}));
+['dragleave','drop'].forEach(e=>drop.addEventListener(e,ev=>{ev.preventDefault();drop.classList.remove('over')}));
+drop.addEventListener('drop',ev=>{if(ev.dataTransfer.files.length){photo.files=ev.dataTransfer.files;show(photo.files[0]);}});
+f.addEventListener('submit',()=>{go.disabled=true;go.classList.add('loading');document.getElementById('lbl').textContent='Analysing...';});
+</script></body></html>"""
 
     @app.route("/", methods=["GET", "POST"])
     def index():
-        res = None
+        res, thumb, error = None, None, None
         if request.method == "POST" and "photo" in request.files:
-            img = Image.open(request.files["photo"].stream)
-            res = clf.predict_pil(img, min_conf=min_conf)
-        return render_template_string(HTML, res=res)
+            try:
+                img = Image.open(request.files["photo"].stream)
+                img.load()
+                res = clf.predict_pil(img, min_conf=min_conf)
+                small = img.convert("RGB")
+                small.thumbnail((400, 400))
+                buf = io.BytesIO()
+                small.save(buf, "JPEG", quality=85)
+                thumb = "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode()
+            except Exception:
+                error = "Could not read that file. Please upload a valid image (JPG or PNG)."
+        return render_template_string(HTML, res=res, thumb=thumb, error=error, min_conf=min_conf)
 
     print(f"Serving Raspberry Pi TFLite UI on http://{host}:{port}")
     app.run(host=host, port=port)
